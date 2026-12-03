@@ -7,6 +7,11 @@
 # Needs a Linux x86_64 image with bash, curl and jq (aws/codebuild/standard:7.0 has them).
 # CodeBuild has no PR diff: every check covers the whole repository. All three checks run
 # and report before the build fails, so one failing check does not hide the others.
+#
+# Merging these checks into an existing buildspec: run them before any step that installs
+# dependencies (composer install, npm ci...). The security check scans recursively and relies
+# on .gitignore to skip vendor/ and node_modules/; a CodeBuild source without .git (S3,
+# CodePipeline artifact) has no .gitignore to apply, so installed packages would be scanned too.
 version: 0.2
 
 env:
