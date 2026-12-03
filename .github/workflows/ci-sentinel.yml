@@ -1,7 +1,7 @@
 # CI Sentinel - single-file template. Copy to .github/workflows/ci-sentinel.yml.
 # No other file needed. Optional: add osv-scanner.toml at repo root to ignore
 # vulnerabilities / override licenses (osv-scanner picks it up automatically).
-# Edit: ALLOWED_LICENSES, upload-sarif.
+# Edit: ALLOWED_LICENSES, LICENSE_EXCEPTIONS, upload-sarif.
 name: CI Sentinel (Security + License)
 
 on:
@@ -19,6 +19,10 @@ env:
   OSV_SCANNER_VERSION: v2.7.1
   # SPDX allowlist. Edit to match your company policy.
   ALLOWED_LICENSES: "MIT,Apache-2.0"
+  # PHP (composer.lock) packages approved despite a license outside the allowlist:
+  # comma-separated "vendor/package:SPDX-id" pairs, e.g. "ezyang/htmlpurifier:LGPL-2.1-or-later".
+  # Other ecosystems use [[PackageOverrides]] in osv-scanner.toml instead.
+  LICENSE_EXCEPTIONS: ""
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -60,9 +64,86 @@ jobs:
       - name: Install osv-scanner
         run: go install github.com/google/osv-scanner/v2/cmd/osv-scanner@${OSV_SCANNER_VERSION}
 
-      - name: License summary + allowlist check
+      - name: License allowlist check
         run: |
-          "$(go env GOPATH)/bin/osv-scanner" scan source \
-            --recursive \
-            --licenses="${ALLOWED_LICENSES}" \
-            ./
+          set -euo pipefail
+          osv="$(go env GOPATH)/bin/osv-scanner"
+          report=$(mktemp)
+
+          # osv-scanner also exits 1 when it finds vulnerabilities, which is the
+          # security job's concern: read license violations from the report instead.
+          status=0
+          "$osv" scan source --recursive --licenses="$ALLOWED_LICENSES" \
+            --format json --output-file "$report" ./ || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "osv-scanner failed (exit $status)"
+            exit "$status"
+          fi
+
+          # osv-scanner has no license data for Packagist (every PHP package comes
+          # back UNKNOWN), so composer.lock packages are checked from the lock file below.
+          violations=$(jq -r '
+            .results[]?.packages[]?
+            | select(.package.ecosystem != "Packagist")
+            | select((.license_violations // []) | length > 0)
+            | "\(.package.ecosystem)  \(.package.name)@\(.package.version)  \(.license_violations | join(", "))"
+          ' "$report")
+
+          malformed=$(tr ',' '\n' <<<"$LICENSE_EXCEPTIONS" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^$|^[^:]+:[^:]+$' || true)
+          if [ -n "$malformed" ]; then
+            echo "LICENSE_EXCEPTIONS entries must be vendor/package:SPDX-id, got:"
+            echo "$malformed"
+            exit 1
+          fi
+
+          # A package passes when any one of its licenses is allowed ("BSD-3-Clause OR
+          # GPL-3.0-only"), or when LICENSE_EXCEPTIONS approves it under its license.
+          while IFS= read -r lock; do
+            violations+=$'\n'$(jq -r --arg allowed "$ALLOWED_LICENSES" --arg exceptions "$LICENSE_EXCEPTIONS" --arg lock "$lock" '
+              def list: split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
+              ($allowed | list) as $ok
+              | ($exceptions | list | map(split(":") | {(.[0]): .[1]}) | add // {}) as $approved
+              | (.packages + (."packages-dev" // []))[]
+              | select((.license // []) as $pl | $approved[.name] as $l | ($l != null and ($l | IN($pl[]))) | not)
+              | ([(.license // [])[] | gsub("[()]"; "") | splits("\\s+or\\s+"; "i")]) as $licenses
+              | select([$licenses[] | IN($ok[])] | any | not)
+              | "Packagist  \(.name)@\(.version)  \(if ($licenses | length) == 0 then "NONE" else ($licenses | join(" OR ")) end)  (\($lock))"
+            ' "$lock")
+          done < <(git ls-files '*composer.lock')
+
+          violations=$(sed '/^$/d' <<<"$violations")
+          if [ -n "$violations" ]; then
+            echo "Dependencies with a license outside ALLOWED_LICENSES ($ALLOWED_LICENSES):"
+            echo "$violations"
+            exit 1
+          fi
+          echo "License check passed."
+
+  # ---------------------------------------------------------------------------
+  # Job 3: Composer audit - PHP only, skipped when the repo has no composer.lock.
+  # The OSV database has no FriendsOfPHP advisories (PKSA-* ids), so the security
+  # job misses part of the PHP vulnerabilities; Packagist's audit covers both.
+  # It checks the whole lock file, not the PR's diff.
+  # ---------------------------------------------------------------------------
+  composer-audit:
+    name: Composer audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packagist security advisories
+        run: |
+          set -euo pipefail
+          status=0
+          found=0
+          while IFS= read -r lock; do
+            found=1
+            echo "== $lock"
+            composer audit --locked --no-interaction --abandoned=report \
+              --working-dir="$(dirname "$lock")" || status=1
+          done < <(git ls-files '*composer.lock')
+          [ "$found" -eq 1 ] || echo "No composer.lock found, skipping."
+          exit "$status"
