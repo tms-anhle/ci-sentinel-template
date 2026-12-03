@@ -10,6 +10,7 @@ Template CI một-file để kiểm tra **bảo mật** (lỗ hổng) và **lice
 | --- | --- | --- |
 | GitHub Actions | `.github/workflows/ci-sentinel.yml` | `.github/workflows/ci-sentinel.yml` |
 | CircleCI | `.circleci/config.yml` | `.circleci/config.yml` |
+| AWS CodeBuild | `codebuild/buildspec.yml` | `buildspec.yml` (root repo) |
 
 ## Ba job
 
@@ -50,13 +51,21 @@ CircleCI không có trigger riêng cho PR và không quét diff: job `security` 
 
 Job `composer-audit` chạy trên image `cimg/php:8.4`. Repo không dùng PHP có thể xoá job này khỏi `workflows` để không phải tải image.
 
+### AWS CodeBuild
+
+1. Copy `codebuild/buildspec.yml` vào root repo với tên `buildspec.yml`. Nếu project đã có buildspec cho việc khác, đặt file ở đường dẫn khác (ví dụ `ci/ci-sentinel.yml`) và khai báo trong cấu hình "Buildspec name" của project CodeBuild.
+2. Sửa `ALLOWED_LICENSES` (và `LICENSE_EXCEPTIONS` nếu dùng PHP) trong `env.variables` cho đúng policy.
+3. Tạo project CodeBuild trỏ tới repo, image Linux x86_64 có `bash`, `curl` và `jq` (ví dụ `aws/codebuild/standard:7.0`). Để chạy theo PR, bật webhook với event `PULL_REQUEST_CREATED` và `PULL_REQUEST_UPDATED` (GitHub, Bitbucket, GitLab).
+
+Giống CircleCI, CodeBuild không quét diff: cả 3 bước kiểm tra toàn bộ repo. Ba bước được gộp trong một build, bước nào fail cũng không làm các bước sau dừng; build fail ở cuối và in tên các bước fail. Bước `composer-audit` cần PHP trên image (image `standard` có sẵn); nếu image chưa có `composer`, buildspec tự cài.
+
 ## Cấu hình
 
-| Mục | GitHub Actions | CircleCI |
-| --- | --- | --- |
-| Allowlist license (SPDX, cách nhau bằng dấu phẩy) | `env.ALLOWED_LICENSES` | parameter `allowed_licenses` |
-| Ngoại lệ license cho package PHP (`vendor/package:SPDX-id`, cách nhau bằng dấu phẩy) | `env.LICENSE_EXCEPTIONS` | parameter `license_exceptions` |
-| Version osv-scanner | `env.OSV_SCANNER_VERSION` **và** `@v2.7.1` trong `uses:` của job `security` | parameter `osv_scanner_version` |
+| Mục | GitHub Actions | CircleCI | AWS CodeBuild |
+| --- | --- | --- | --- |
+| Allowlist license (SPDX, cách nhau bằng dấu phẩy) | `env.ALLOWED_LICENSES` | parameter `allowed_licenses` | `env.variables.ALLOWED_LICENSES` |
+| Ngoại lệ license cho package PHP (`vendor/package:SPDX-id`, cách nhau bằng dấu phẩy) | `env.LICENSE_EXCEPTIONS` | parameter `license_exceptions` | `env.variables.LICENSE_EXCEPTIONS` |
+| Version osv-scanner | `env.OSV_SCANNER_VERSION` **và** `@v2.7.1` trong `uses:` của job `security` | parameter `osv_scanner_version` | `env.variables.OSV_SCANNER_VERSION` |
 
 Mặc định allowlist chỉ có `MIT,Apache-2.0`. Dependency dùng BSD, ISC... sẽ bị báo vi phạm, hãy bổ sung nếu policy cho phép.
 
@@ -66,5 +75,6 @@ Trên GitHub Actions, `uses:` không nhận biến, nên khi nâng version phả
 
 - [OSV-Scanner](https://github.com/google/osv-scanner)
 - [Tài liệu GitHub Action](https://google.github.io/osv-scanner/github-action/)
+- [Buildspec reference (AWS CodeBuild)](https://docs.aws.amazon.com/codebuild/latest/userguide/build-spec-ref.html)
 - [Tài liệu License scanning](https://google.github.io/osv-scanner/usage/license-scanning/)
 - [composer audit](https://getcomposer.org/doc/03-cli.md#audit)

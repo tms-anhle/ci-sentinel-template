@@ -1,0 +1,150 @@
+# CI Sentinel - single-file template for AWS CodeBuild.
+# Copy to buildspec.yml at the repo root (CodeBuild's default buildspec path).
+# No other file needed. Optional: add osv-scanner.toml at repo root to ignore
+# vulnerabilities / override licenses (osv-scanner picks it up automatically).
+# Edit: ALLOWED_LICENSES, LICENSE_EXCEPTIONS.
+#
+# Needs a Linux x86_64 image with bash, curl and jq (aws/codebuild/standard:7.0 has them).
+# CodeBuild has no PR diff: every check covers the whole repository. All three checks run
+# and report before the build fails, so one failing check does not hide the others.
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    OSV_SCANNER_VERSION: "v2.7.1"
+    # SPDX allowlist. Edit to match your company policy.
+    ALLOWED_LICENSES: "MIT,Apache-2.0"
+    # PHP (composer.lock) packages approved despite a license outside the allowlist:
+    # comma-separated "vendor/package:SPDX-id" pairs, e.g. "ezyang/htmlpurifier:LGPL-2.1-or-later".
+    # Other ecosystems use [[PackageOverrides]] in osv-scanner.toml instead.
+    LICENSE_EXCEPTIONS: ""
+
+phases:
+  install:
+    commands:
+      # In a multi-line command CodeBuild only checks the last line's exit code, so each
+      # block runs in a subshell with set -e: any failing line fails the whole block.
+      - |
+        (
+          set -euo pipefail
+          base="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}"
+          work=$(mktemp -d)
+          curl -fsSL -o "$work/osv-scanner_linux_amd64" "$base/osv-scanner_linux_amd64"
+          curl -fsSL -o "$work/osv-scanner_SHA256SUMS" "$base/osv-scanner_SHA256SUMS"
+          (cd "$work" && grep ' osv-scanner_linux_amd64$' osv-scanner_SHA256SUMS | sha256sum -c -)
+          install -m 755 "$work/osv-scanner_linux_amd64" /usr/local/bin/osv-scanner
+          rm -rf "$work"
+          osv-scanner --version
+        )
+
+  build:
+    commands:
+      # Each check records a failure instead of stopping the build; the last command fails it.
+      # The status is read with rc=$? rather than "( ... ) || record": bash ignores set -e
+      # inside a subshell on the left of ||, so a failing line would not stop the check.
+      - rm -f /tmp/ci-sentinel-failed
+
+      # -----------------------------------------------------------------------
+      # Check 1: Security - fail on any known vulnerability (OSV database).
+      # -----------------------------------------------------------------------
+      - |
+        (
+          set -euo pipefail
+          osv-scanner scan source --recursive ./
+        ); rc=$?
+        [ "$rc" -eq 0 ] || echo security >> /tmp/ci-sentinel-failed
+
+      # -----------------------------------------------------------------------
+      # Check 2: License - fail if any dependency license is outside the allowlist.
+      # -----------------------------------------------------------------------
+      - |
+        (
+          set -euo pipefail
+          report=$(mktemp)
+
+          # osv-scanner also exits 1 when it finds vulnerabilities, which is the
+          # security check's concern: read license violations from the report instead.
+          status=0
+          osv-scanner scan source --recursive --licenses="$ALLOWED_LICENSES" \
+            --format json --output-file "$report" ./ > /dev/null || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "osv-scanner failed (exit $status)"
+            exit "$status"
+          fi
+
+          # osv-scanner has no license data for Packagist (every PHP package comes
+          # back UNKNOWN), so composer.lock packages are checked from the lock file below.
+          violations=$(jq -r '
+            .results[]?.packages[]?
+            | select(.package.ecosystem != "Packagist")
+            | select((.license_violations // []) | length > 0)
+            | "\(.package.ecosystem)  \(.package.name)@\(.package.version)  \(.license_violations | join(", "))"
+          ' "$report")
+
+          malformed=$(tr ',' '\n' <<<"$LICENSE_EXCEPTIONS" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -vE '^$|^[^:]+:[^:]+$' || true)
+          if [ -n "$malformed" ]; then
+            echo "LICENSE_EXCEPTIONS entries must be vendor/package:SPDX-id, got:"
+            echo "$malformed"
+            exit 1
+          fi
+
+          # A package passes when any one of its licenses is allowed ("BSD-3-Clause OR
+          # GPL-3.0-only"), or when LICENSE_EXCEPTIONS approves it under its license.
+          # CodeBuild sources may come without .git, so lock files are found with find.
+          while IFS= read -r lock; do
+            violations+=$'\n'$(jq -r --arg allowed "$ALLOWED_LICENSES" --arg exceptions "$LICENSE_EXCEPTIONS" --arg lock "$lock" '
+              def list: split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
+              ($allowed | list) as $ok
+              | ($exceptions | list | map(split(":") | {(.[0]): .[1]}) | add // {}) as $approved
+              | (.packages + (."packages-dev" // []))[]
+              | select((.license // []) as $pl | $approved[.name] as $l | ($l != null and ($l | IN($pl[]))) | not)
+              | ([(.license // [])[] | gsub("[()]"; "") | splits("\\s+or\\s+"; "i")]) as $licenses
+              | select([$licenses[] | IN($ok[])] | any | not)
+              | "Packagist  \(.name)@\(.version)  \(if ($licenses | length) == 0 then "NONE" else ($licenses | join(" OR ")) end)  (\($lock))"
+            ' "$lock")
+          done < <(find . -name composer.lock -not -path '*/vendor/*' -not -path '*/node_modules/*' | sort)
+
+          violations=$(sed '/^$/d' <<<"$violations")
+          if [ -n "$violations" ]; then
+            echo "Dependencies with a license outside ALLOWED_LICENSES ($ALLOWED_LICENSES):"
+            echo "$violations"
+            exit 1
+          fi
+          echo "License check passed."
+        ); rc=$?
+        [ "$rc" -eq 0 ] || echo license >> /tmp/ci-sentinel-failed
+
+      # -----------------------------------------------------------------------
+      # Check 3: Composer audit - PHP only, skipped when the repo has no composer.lock.
+      # The OSV database has no FriendsOfPHP advisories (PKSA-* ids), so the security
+      # check misses part of the PHP vulnerabilities; Packagist's audit covers both.
+      # -----------------------------------------------------------------------
+      - |
+        (
+          set -euo pipefail
+          locks=$(find . -name composer.lock -not -path '*/vendor/*' -not -path '*/node_modules/*' | sort)
+          if [ -z "$locks" ]; then
+            echo "No composer.lock found, skipping."
+            exit 0
+          fi
+          if ! command -v composer > /dev/null; then
+            command -v php > /dev/null || { echo "composer audit needs PHP on the build image."; exit 1; }
+            curl -fsSL https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+          fi
+          status=0
+          while IFS= read -r lock; do
+            echo "== $lock"
+            composer audit --locked --no-interaction --abandoned=report \
+              --working-dir="$(dirname "$lock")" || status=1
+          done <<<"$locks"
+          exit "$status"
+        ); rc=$?
+        [ "$rc" -eq 0 ] || echo composer-audit >> /tmp/ci-sentinel-failed
+
+      - |
+        if [ -s /tmp/ci-sentinel-failed ]; then
+          echo "CI Sentinel failed: $(paste -sd, /tmp/ci-sentinel-failed)"
+          exit 1
+        fi
+        echo "CI Sentinel passed."
