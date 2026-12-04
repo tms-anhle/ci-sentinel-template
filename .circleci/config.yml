@@ -127,7 +127,7 @@ jobs:
             while IFS= read -r lock; do
               found=1
               echo "== $lock"
-              composer audit --locked --no-interaction --abandoned=report \
+              composer audit --locked --no-interaction --no-plugins --no-scripts --abandoned=report \
                 --working-dir="$(dirname "$lock")" || status=1
             done < <(git ls-files '*composer.lock')
             [ "$found" -eq 1 ] || echo "No composer.lock found, skipping."
