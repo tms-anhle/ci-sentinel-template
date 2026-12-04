@@ -55,7 +55,7 @@ CircleCI には PR 専用のトリガーがなく、差分スキャンもあり�
 
 1. `codebuild/buildspec.yml` を `buildspec.yml` という名前でリポジトリのルートにコピーします。既に別用途の buildspec がある場合は別のパス（例：`ci/ci-sentinel.yml`）に置き、CodeBuild プロジェクトの「Buildspec name」に指定してください。
 2. `env.variables` の `ALLOWED_LICENSES`（PHP の場合は `LICENSE_EXCEPTIONS` も）を自社ポリシーに合わせて編集します。
-3. リポジトリを参照する CodeBuild プロジェクトを作成します。イメージは `bash`、`curl`、`jq` を含む Linux x86_64 イメージ（例：`aws/codebuild/standard:7.0`）を使います。PR ごとに実行するには、webhook でイベント `PULL_REQUEST_CREATED` と `PULL_REQUEST_UPDATED` を有効にします（GitHub、Bitbucket、GitLab）。
+3. リポジトリを参照する CodeBuild プロジェクトを作成します。イメージは `bash`、`curl`、`jq` を含む Linux x86_64 イメージ（例：`aws/codebuild/standard:7.0`）を使います。PR ごとに実行するには、webhook でイベント `PULL_REQUEST_CREATED`、`PULL_REQUEST_UPDATED`、`PULL_REQUEST_REOPENED` を有効にします（GitHub、Bitbucket、GitLab）。結果を PR に表示するには「Report build status」も有効にします。
 
 CircleCI と同様に、CodeBuild は差分スキャンを行わず、3 つの検査はいずれもリポジトリ全体が対象です。3 つの検査は 1 つのビルドにまとめられており、どれかが失敗しても後続の検査は止まりません。最後にビルドが失敗し、失敗した検査名を表示します。`composer-audit` にはイメージ上の PHP が必要です（`standard` イメージには含まれています）。`composer` がない場合は buildspec が自動でインストールします。
 

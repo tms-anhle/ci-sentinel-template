@@ -55,7 +55,7 @@ Job `composer-audit` chạy trên image `cimg/php:8.4`. Repo không dùng PHP c�
 
 1. Copy `codebuild/buildspec.yml` vào root repo với tên `buildspec.yml`. Nếu project đã có buildspec cho việc khác, đặt file ở đường dẫn khác (ví dụ `ci/ci-sentinel.yml`) và khai báo trong cấu hình "Buildspec name" của project CodeBuild.
 2. Sửa `ALLOWED_LICENSES` (và `LICENSE_EXCEPTIONS` nếu dùng PHP) trong `env.variables` cho đúng policy.
-3. Tạo project CodeBuild trỏ tới repo, image Linux x86_64 có `bash`, `curl` và `jq` (ví dụ `aws/codebuild/standard:7.0`). Để chạy theo PR, bật webhook với event `PULL_REQUEST_CREATED` và `PULL_REQUEST_UPDATED` (GitHub, Bitbucket, GitLab).
+3. Tạo project CodeBuild trỏ tới repo, image Linux x86_64 có `bash`, `curl` và `jq` (ví dụ `aws/codebuild/standard:7.0`). Để chạy theo PR, bật webhook với event `PULL_REQUEST_CREATED`, `PULL_REQUEST_UPDATED` và `PULL_REQUEST_REOPENED` (GitHub, Bitbucket, GitLab), và bật "Report build status" để kết quả hiện trên PR.
 
 Giống CircleCI, CodeBuild không quét diff: cả 3 bước kiểm tra toàn bộ repo. Ba bước được gộp trong một build, bước nào fail cũng không làm các bước sau dừng; build fail ở cuối và in tên các bước fail. Bước `composer-audit` cần PHP trên image (image `standard` có sẵn); nếu image chưa có `composer`, buildspec tự cài.
 

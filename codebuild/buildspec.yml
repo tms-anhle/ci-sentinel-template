@@ -135,7 +135,11 @@ phases:
           fi
           if ! command -v composer > /dev/null; then
             command -v php > /dev/null || { echo "composer audit needs PHP on the build image."; exit 1; }
-            curl -fsSL https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+            # Composer's documented install: the installer must match its published SHA-384.
+            curl -fsSL -o /tmp/composer-setup.php https://getcomposer.org/installer
+            echo "$(curl -fsSL https://composer.github.io/installer.sig)  /tmp/composer-setup.php" | sha384sum -c -
+            php /tmp/composer-setup.php --quiet --install-dir=/usr/local/bin --filename=composer
+            rm -f /tmp/composer-setup.php
           fi
           status=0
           while IFS= read -r lock; do
