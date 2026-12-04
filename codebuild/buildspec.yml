@@ -140,7 +140,7 @@ phases:
           status=0
           while IFS= read -r lock; do
             echo "== $lock"
-            composer audit --locked --no-interaction --abandoned=report \
+            composer audit --locked --no-interaction --no-plugins --no-scripts --abandoned=report \
               --working-dir="$(dirname "$lock")" || status=1
           done <<<"$locks"
           exit "$status"
